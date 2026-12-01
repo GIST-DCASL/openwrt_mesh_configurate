@@ -6,6 +6,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR" && pwd)"
 
 TARGET_DIR="${REPO_ROOT}/openwrt"
 CONFIG_FILE="${REPO_ROOT}/diffconfig"
+CONFIG_FILE_GIVEN=0
+# diffconfig is a local (git-ignored) file. When it is missing and --config is not
+# given, this default device config is copied to ./diffconfig first.
+DEFAULT_DIFFCONFIG="${REPO_ROOT}/diffconfig_collection/diffconfig_mt300nv2"
 FILES_DIR="${REPO_ROOT}/files"
 
 DO_DEFCONFIG=1
@@ -33,7 +37,7 @@ log() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET_DIR="$2"; shift 2 ;;
-    --config) CONFIG_FILE="$2"; shift 2 ;;
+    --config) CONFIG_FILE="$2"; CONFIG_FILE_GIVEN=1; shift 2 ;;
     --files) FILES_DIR="$2"; shift 2 ;;
     --mode) BUILD_MODE="$2"; shift 2 ;;
     --no-expand) DO_DEFCONFIG=0; shift ;;
@@ -70,6 +74,17 @@ if [[ ! -d "$TARGET_DIR" ]]; then
   echo "Error: Target directory '$TARGET_DIR' does not exist."
   echo "Please run the clone script first."
   exit 1
+fi
+
+if [[ ! -f "$CONFIG_FILE" && "$CONFIG_FILE_GIVEN" -eq 0 ]]; then
+  if [[ -f "$DEFAULT_DIFFCONFIG" ]]; then
+    log "Notice: '$CONFIG_FILE' not found (it is a local, git-ignored file)."
+    log "Notice: using default device config: diffconfig_collection/$(basename "$DEFAULT_DIFFCONFIG")"
+    log "Notice: run diffconfig_collection/select_diffconfig.sh to pick another device."
+    cp "$DEFAULT_DIFFCONFIG" "$CONFIG_FILE"
+  else
+    log "Warning: default device config '$DEFAULT_DIFFCONFIG' not found either."
+  fi
 fi
 
 if [[ -f "$CONFIG_FILE" ]]; then
@@ -185,6 +200,8 @@ if [[ -d "$FILES_DIR" ]]; then
           BRIDGE_VAL="0"
       fi
 
+      # DEPRECATED(261201): is_bridge 주입 — 대체: role(gateway|bridge) 직접 주입 → 95가 /etc/config/meshnode에 기록,
+      #   제거 조건: 95와 이 스크립트가 role을 직접 주고받도록 바뀐 뒤. 현재는 role의 유일한 입력이므로 그대로 사용.
       log "Injecting mode into script: is_bridge=${BRIDGE_VAL}"
       sed -i "s/^is_bridge=[0-9]\+/is_bridge=${BRIDGE_VAL}/" "$CUSTOM_SCRIPT"
       

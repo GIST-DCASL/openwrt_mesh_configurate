@@ -4,7 +4,7 @@
 set -eu
 
 SCRIPT_NAME="95_network_custom_setting"
-SCRIPT_VERSION="2026-03-13-softlog-v1"
+SCRIPT_VERSION="2026-12-01-meshnode-v1"
 
 # ========================================================
 # Logging (best-effort only; must never break main logic)
@@ -83,12 +83,20 @@ exit "$rc"
 log_soft "START version=$SCRIPT_VERSION"
 
 # ========================================================
-# 0: Router Mode (기본값)
-# 1: Bridge Mode (Mesh AP 모드)
+# 0: Router Mode (기본값)        -> role 'gateway'
+# 1: Bridge Mode (Mesh AP 모드)  -> role 'bridge'
+# DEPRECATED(261201): is_bridge 주입 — 대체: role(gateway|bridge) 직접 주입, 제거 조건: 2_copy_config.sh가
+#   role을 직접 주입하도록 바뀐 뒤. 현재는 role의 유일한 입력이며, 아래에서 /etc/config/meshnode의 role로 기록됨.
 is_bridge=0
+
+# Gateway meshif IP (bridge만 사용). 비우면 meshif IP의 .1 (3_customize_mesh.sh --gw-ip가 주입)
+mesh_gw_ip=''
+
+# hostname. 비우면 openwrt-<role>-<node_id> (3_customize_mesh.sh --hostname이 주입)
+custom_hostname=''
 # ========================================================
 
-log_soft "Configured is_bridge=$is_bridge"
+log_soft "Configured is_bridge=$is_bridge mesh_gw_ip='${mesh_gw_ip}' custom_hostname='${custom_hostname}'"
 
 find_anon_by_opt() {
     local pkg="$1" type="$2" opt="$3" val="$4"
@@ -230,13 +238,78 @@ uci -q set network.meshif.device='br-meshif'
 uci -q set network.meshif.proto='static'
 uci -q set network.meshif.ipaddr='192.168.100.2'
 uci -q set network.meshif.netmask='255.255.255.0'
+
+# --------------------------------------------------------
+# Node identity: role / node_id / gateway IP
+# --------------------------------------------------------
+mesh_ip="$(uci -q get network.meshif.ipaddr || true)"
+node_id="${mesh_ip##*.}"
+if [ "$is_bridge" = "1" ]; then
+    node_role='bridge'
+    [ -n "$mesh_gw_ip" ] || mesh_gw_ip="${mesh_ip%.*}.1"
+else
+    node_role='gateway'
+    mesh_gw_ip="$mesh_ip"
+fi
+log_soft "Node role=$node_role node_id=$node_id mesh_ip=$mesh_ip gw_ip=$mesh_gw_ip"
+
 uci -q delete network.meshif.dns 2>/dev/null || true
+if [ "$node_role" = "bridge" ]; then
+    # bridge 라우터 자신이 보내는 트래픽(ntp 확인, opkg 등)은 gateway를 거쳐 인터넷으로 나간다.
+    # bridge 뒤 PC의 트래픽은 L2로 브리징되므로 이 경로와 무관하다.
+    # WAN 포트에 직접 케이블을 꽂으면 WAN 기본 경로(metric 0)가 우선한다.
+    if [ "$mesh_gw_ip" = "$mesh_ip" ]; then
+        log_soft "WARNING bridge gw_ip equals own meshif IP ($mesh_ip); default route via mesh skipped"
+    else
+        uci -q set network.meshif.gateway="$mesh_gw_ip"
+        uci -q set network.meshif.metric='10'
+        # gateway의 dnsmasq를 먼저 쓴다 (bridge는 dnsmasq가 꺼져 있어 resolv.conf.auto를 그대로 사용)
+        uci -q add_list network.meshif.dns="$mesh_gw_ip"
+        log_soft "Bridge default route via gateway $mesh_gw_ip (metric 10), DNS $mesh_gw_ip first"
+    fi
+fi
 uci -q add_list network.meshif.dns='1.1.1.1'
 uci -q add_list network.meshif.dns='203.237.32.100'
 uci -q set network.meshif.ipv6='1'
 
 uci -q commit network
 log_soft "Committed network mesh/batadv configuration"
+
+# --------------------------------------------------------
+# /etc/config/meshnode (다른 스크립트와 데몬은 읽기만 함) + hostname
+# LuCI: System > General > Hostname = system.@system[0].hostname
+#                          Description = system.@system[0].description
+# --------------------------------------------------------
+node_hostname="openwrt-${node_role}-${node_id}"
+if [ -n "$custom_hostname" ]; then
+    case "$custom_hostname" in
+        -*|*-|*[!A-Za-z0-9-]*)
+            log_soft "WARNING invalid custom_hostname '$custom_hostname'; using '$node_hostname'"
+            ;;
+        *)
+            if [ "${#custom_hostname}" -le 63 ]; then
+                node_hostname="$custom_hostname"
+            else
+                log_soft "WARNING custom_hostname longer than 63 chars; using '$node_hostname'"
+            fi
+            ;;
+    esac
+fi
+
+: > /etc/config/meshnode
+uci -q set meshnode.self='node'
+uci -q set meshnode.self.role="$node_role"
+uci -q set meshnode.self.node_id="$node_id"
+uci -q set meshnode.self.mesh_ip="$mesh_ip"
+uci -q set meshnode.self.gw_ip="$mesh_gw_ip"
+uci -q set meshnode.self.hostname="$node_hostname"
+uci -q commit meshnode
+log_soft "Committed /etc/config/meshnode"
+
+uci -q set system.@system[0].hostname="$node_hostname"
+uci -q set system.@system[0].description="DCAS mesh ${node_role} ${mesh_ip}"
+uci -q commit system
+log_soft "Set hostname '$node_hostname' (applied by /etc/init.d/system after uci-defaults)"
 
 if [ ! -f /etc/config/wireless ]; then
     log_soft "wireless config not found; running wifi config"
@@ -309,6 +382,10 @@ log_uci network.mesh.proto
 log_uci network.mesh.master
 log_uci network.meshif.device
 log_uci network.meshif.ipaddr
+log_uci network.meshif.gateway
+log_uci meshnode.self.role
+log_uci meshnode.self.gw_ip
+log_uci system.@system[0].hostname
 log_uci wireless.wmesh.mode
 log_uci wireless.wmesh.mesh_id
 log_uci wireless.wmesh.network

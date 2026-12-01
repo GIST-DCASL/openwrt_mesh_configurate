@@ -6,4 +6,9 @@ openwrt/
 *private*
 /openwrt_mesh_additional_setup/*
 /openwrt_mesh_additional_setup/
-
+# private additional setup repo (cloned in place, see its readme.md)
+/dcas_openwrt_mesh_additional_setup/*
+/dcas_openwrt_mesh_additional_setup/
+# local build config: pick one from diffconfig_collection/ (select_diffconfig.sh)
+# 2_copy_config.sh falls back to diffconfig_collection/diffconfig_mt300nv2 if missing
+/diffconfig
